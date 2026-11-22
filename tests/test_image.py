@@ -175,6 +175,33 @@ def match_value(actual_value, expected_value):
     return actual_value == expected_value  # Direct comparison for other types
 
 
+def load_container_host_keys(ssh_client, container, hostname, port, retries=10, delay=1):
+    """Load the ephemeral container's generated SSH host public keys for strict verification."""
+    server_hostkey_name = hostname if int(port) == 22 else f"[{hostname}]:{port}"
+    key_paths = (
+        "/etc/ssh/ssh_host_rsa_key.pub",
+        "/etc/ssh/ssh_host_ecdsa_key.pub",
+        "/etc/ssh/ssh_host_ed25519_key.pub",
+    )
+    for _ in range(retries):
+        loaded = 0
+        for key_path in key_paths:
+            exit_code, output = container.exec_run(["cat", key_path])
+            if exit_code != 0:
+                continue
+            pub_line = output.decode("utf-8").strip()
+            if not pub_line:
+                continue
+            entry = paramiko.hostkeys.HostKeyEntry.from_line(f"{server_hostkey_name} {pub_line}")
+            if entry is not None:
+                ssh_client.get_host_keys().add(server_hostkey_name, entry.key.get_name(), entry.key)
+                loaded += 1
+        if loaded > 0:
+            return
+        time.sleep(delay)
+    raise RuntimeError(f"Failed to load SSH host keys from container {container.id}")
+
+
 def ssh_connect_and_validate(mock_server, docker_container, username, password, expected_payload):
     """Helper function to perform SSH connection and validate MockServer logs."""
     container, ssh_port = docker_container
@@ -183,12 +210,17 @@ def ssh_connect_and_validate(mock_server, docker_container, username, password, 
     logging.info(f"Attempting SSH connection to container at {container_ip}:{ssh_port} with username '{username}'")
 
     ssh_client = paramiko.SSHClient()
-    ssh_client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    ssh_client.set_missing_host_key_policy(paramiko.RejectPolicy())
+    load_container_host_keys(ssh_client, container, container_ip, ssh_port)
 
     initial_matches = len(re.findall(REPORT_LOG_MESSAGE_PATTERN, container.logs().decode("utf-8")))
     try:
-        ssh_client.connect(container_ip, username=username, password=password, port=ssh_port)
-    except paramiko.ssh_exception.SSHException:
+        ssh_client.connect(container_ip, username=username, password=password, port=int(ssh_port))
+    except paramiko.ssh_exception.AuthenticationException:
+        logging.info(f"SSH authentication failed as expected for user '{username}'")
+    except paramiko.ssh_exception.SSHException as exc:
+        if "not found in known_hosts" in str(exc) or isinstance(exc, paramiko.ssh_exception.BadHostKeyException):
+            raise
         logging.info(f"SSH connection failed as expected for user '{username}'")
     finally:
         ssh_client.close()
