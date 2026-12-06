@@ -21,10 +21,10 @@ resource "aws_security_group_rule" "ssm_incoming" {
 resource "aws_security_group_rule" "ssm_outbound" {
 
   type              = "egress"
-  from_port         = 0
-  to_port           = 65535
-  protocol          = "-1"
-  cidr_blocks       = ["0.0.0.0/0"]
+  from_port         = 443
+  to_port           = 443
+  protocol          = "tcp"
+  cidr_blocks       = [var.vpc_cidr_block]
   security_group_id = aws_security_group.ssm.id
-  description       = "Allow all outbound traffic"
+  description       = "Allow 443 outbound traffic within VPC"
 }
