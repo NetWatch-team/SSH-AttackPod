@@ -15,6 +15,9 @@ from typing import Any
 import requests
 
 MAX_QUEUE_SIZE = int(os.getenv("NETWATCH_MAX_QUEUE_SIZE", "10000"))
+TRANSIENT_HTTP_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+INITIAL_BACKOFF_SECONDS = 5
+MAX_BACKOFF_SECONDS = 60
 attack_queue: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=MAX_QUEUE_SIZE)
 shutdown_event = threading.Event()
 _child_reap_requested = False
@@ -317,6 +320,7 @@ class SshdLogParser:
 
 def attack_forward_worker(attack_queue):
     session = requests.Session()
+    backoff = INITIAL_BACKOFF_SECONDS
     while not shutdown_event.is_set():
         try:
             json_dict = attack_queue.get(timeout=1.0)
@@ -329,6 +333,7 @@ def attack_forward_worker(attack_queue):
         try:
             response = session.post(url, json=json_dict, headers=headers, timeout=5)
             if response.status_code == 200:
+                backoff = INITIAL_BACKOFF_SECONDS
                 safe_log_json = json.dumps(mask_payload_for_log(json_dict))
                 if _check_if_in_test_mode():
                     logging.info(
@@ -336,6 +341,14 @@ def attack_forward_worker(attack_queue):
                     )
                 else:
                     logging.info(f"Reported the following JSON to the NetWatch collector: {safe_log_json}")
+            elif response.status_code in TRANSIENT_HTTP_STATUS_CODES:
+                logging.error(
+                    f"[!] Got transient status code {response.status_code} from the collector "
+                    f"(re-queueing with {backoff}s backoff): {response.text}"
+                )
+                enqueue_attack(json_dict, attack_queue)
+                shutdown_event.wait(backoff)
+                backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)
             else:
                 logging.error(
                     f"[!] Got a non 200 status code from the collector: {response.status_code} with message: {response.text}"
@@ -344,12 +357,14 @@ def attack_forward_worker(attack_queue):
         except requests.RequestException as e:
             logging.error(f"[!] Got a request exception while submitting the attack: {e}")
             enqueue_attack(json_dict, attack_queue)
-            shutdown_event.wait(10)
+            shutdown_event.wait(backoff)
+            backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)
 
         except Exception as e:
             logging.error(f"[!] Got an exception while submitting the attack: {e}")
             enqueue_attack(json_dict, attack_queue)
-            shutdown_event.wait(10)
+            shutdown_event.wait(backoff)
+            backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)
 
 
 def reap_children(_signum, _frame):
