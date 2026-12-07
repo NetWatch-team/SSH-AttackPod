@@ -28,6 +28,7 @@ from pathlib import Path
 DEFAULT_PYTHON_FILES = (
     "monitor.py",
     "sensor_core.py",
+    "release_pubkey.pem",
     "gateway.py",
     "admission_engine.py",
 )

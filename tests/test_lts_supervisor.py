@@ -598,3 +598,54 @@ def test_is_newer_version_semver_comparisons() -> None:
     assert is_newer_version("v2.10.0", "2.2.0") is True
     assert is_newer_version("2.0.0", "2.0.0") is False
     assert is_newer_version("1.9.9", "2.0.0") is False
+
+
+def test_dual_key_ring_accepts_primary_and_recovery_rejects_untrusted(tmp_path: Path) -> None:
+    import base64
+    import hashlib
+
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from lts_supervisor import load_ed25519_public_keys, verify_bundle_signature
+
+    primary = Ed25519PrivateKey.generate()
+    recovery = Ed25519PrivateKey.generate()
+    untrusted = Ed25519PrivateKey.generate()
+
+    primary_pem = primary.public_key().public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    recovery_pem = recovery.public_key().public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+
+    ring_path = tmp_path / "release_pubkey.pem"
+    ring_path.write_bytes(b"# Primary\n" + primary_pem + b"# Recovery\n" + recovery_pem)
+
+    keys = load_ed25519_public_keys(ring_path)
+    assert len(keys) == 2
+
+    digest = hashlib.sha256(b"dual-key-ring-test").hexdigest()
+    sig_primary = base64.b64encode(primary.sign(digest.encode("ascii"))).decode("ascii")
+    sig_recovery = base64.b64encode(recovery.sign(digest.encode("ascii"))).decode("ascii")
+    sig_untrusted = base64.b64encode(untrusted.sign(digest.encode("ascii"))).decode("ascii")
+
+    verify_bundle_signature(keys, digest, sig_primary)
+    verify_bundle_signature(keys, digest, sig_recovery)
+    with pytest.raises(UpdateVerificationError, match="verification failed"):
+        verify_bundle_signature(keys, digest, sig_untrusted)
+
+
+def test_preflight_rejects_corrupt_bundled_pubkey(tmp_path: Path) -> None:
+    from lts_supervisor import preflight_validate
+
+    release_dir = tmp_path / "release"
+    release_dir.mkdir()
+    (release_dir / "monitor.py").write_text("print('ok')\n", encoding="utf-8")
+    (release_dir / "release_pubkey.pem").write_text("not a valid pem\n", encoding="utf-8")
+
+    with pytest.raises(UpdateVerificationError, match="No PEM public key blocks"):
+        preflight_validate(release_dir, "monitor.py")

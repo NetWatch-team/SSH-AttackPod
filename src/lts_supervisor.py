@@ -147,30 +147,57 @@ def validate_version_name(version: str) -> str:
     return cleaned
 
 
-def load_ed25519_public_key(pubkey_path: Path) -> Ed25519PublicKey:
-    """Load an Ed25519 public key from a PEM file."""
+_PEM_PUBKEY_RE = re.compile(rb"-----BEGIN PUBLIC KEY-----[\s\S]*?-----END PUBLIC KEY-----")
+
+
+def load_ed25519_public_keys(pubkey_path: Path) -> list[Ed25519PublicKey]:
+    """Load one or more Ed25519 public keys (single key or multi-key ring) from a PEM file."""
     try:
         pem_bytes = pubkey_path.read_bytes()
-        loaded = serialization.load_pem_public_key(pem_bytes)
-    except (OSError, ValueError) as exc:
-        raise UpdateVerificationError(f"Failed to load Ed25519 public key from {pubkey_path}: {exc}") from exc
-    if not isinstance(loaded, Ed25519PublicKey):
-        raise UpdateVerificationError(f"Public key at {pubkey_path} is not an Ed25519 key")
-    return loaded
+    except OSError as exc:
+        raise UpdateVerificationError(f"Failed to read Ed25519 public key file {pubkey_path}: {exc}") from exc
+
+    blocks = _PEM_PUBKEY_RE.findall(pem_bytes)
+    if not blocks:
+        raise UpdateVerificationError(f"No PEM public key blocks found in {pubkey_path}")
+
+    keys: list[Ed25519PublicKey] = []
+    for idx, block in enumerate(blocks):
+        try:
+            loaded = serialization.load_pem_public_key(block)
+        except ValueError as exc:
+            raise UpdateVerificationError(f"Failed to parse public key #{idx + 1} in {pubkey_path}: {exc}") from exc
+        if not isinstance(loaded, Ed25519PublicKey):
+            raise UpdateVerificationError(f"Public key #{idx + 1} at {pubkey_path} is not an Ed25519 key")
+        keys.append(loaded)
+    return keys
 
 
-def verify_bundle_signature(pubkey: Ed25519PublicKey, computed_sha256: str, signature_b64: str) -> None:
-    """Verify base64-encoded Ed25519 signature over the lowercase ASCII SHA-256 hex digest."""
+def verify_bundle_signature(
+    pubkeys: Ed25519PublicKey | list[Ed25519PublicKey],
+    computed_sha256: str,
+    signature_b64: str,
+) -> None:
+    """Verify base64-encoded Ed25519 signature against a key or dual/multi-key ring."""
     if not signature_b64 or not isinstance(signature_b64, str):
         raise UpdateVerificationError("Missing Ed25519 signature in manifest")
     try:
         sig_bytes = base64.b64decode(signature_b64.strip(), validate=True)
     except (ValueError, TypeError) as exc:
         raise UpdateVerificationError(f"Invalid base64 Ed25519 signature: {exc}") from exc
-    try:
-        pubkey.verify(sig_bytes, computed_sha256.encode("ascii"))
-    except InvalidSignature as exc:
-        raise UpdateVerificationError("Ed25519 signature verification failed") from exc
+
+    key_ring = [pubkeys] if isinstance(pubkeys, Ed25519PublicKey) else list(pubkeys)
+    if not key_ring:
+        raise UpdateVerificationError("No trusted Ed25519 public keys available for signature verification")
+
+    digest_bytes = computed_sha256.encode("ascii")
+    for key in key_ring:
+        try:
+            key.verify(sig_bytes, digest_bytes)
+            return
+        except InvalidSignature:
+            continue
+    raise UpdateVerificationError("Ed25519 signature verification failed against all trusted keys")
 
 
 def validate_artifact_url(url: str, allow_insecure: bool = False) -> str:
@@ -268,6 +295,10 @@ def preflight_validate(extract_dir: Path, entrypoint: str) -> None:
             py_compile.compile(str(py_file), doraise=True)
         except py_compile.PyCompileError as exc:
             raise UpdateVerificationError(f"Pre-flight py_compile failed for {py_file.name}: {exc}") from exc
+
+    bundled_pubkey = extract_dir / "release_pubkey.pem"
+    if bundled_pubkey.is_file():
+        load_ed25519_public_keys(bundled_pubkey)
 
     sshd_path = extract_dir / "bin" / "sshd"
     if sshd_path.is_file():
@@ -550,7 +581,9 @@ class LTSSupervisor:
             raise UpdateVerificationError("Manifest sha256 is missing or not a valid 64-char hex digest")
         signature_b64 = str(manifest.get("ed25519_signature", "")).strip()
 
-        pubkey = load_ed25519_public_key(self.pubkey_path)
+        active_pubkey_path = self.current_link / "release_pubkey.pem"
+        pubkey_source = active_pubkey_path if active_pubkey_path.is_file() else self.pubkey_path
+        pubkeys = load_ed25519_public_keys(pubkey_source)
 
         self._clean_staging()
         self.staging_dir.mkdir(parents=True, exist_ok=True)
@@ -593,7 +626,7 @@ class LTSSupervisor:
         if not hmac.compare_digest(computed_sha256, expected_sha256):
             raise UpdateVerificationError(f"SHA-256 mismatch: expected {expected_sha256}, computed {computed_sha256}")
 
-        verify_bundle_signature(pubkey, computed_sha256, signature_b64)
+        verify_bundle_signature(pubkeys, computed_sha256, signature_b64)
         safe_extract_tar(bundle_path, extract_dir, max_uncompressed_bytes=self.max_bundle_bytes * 4)
         preflight_validate(extract_dir, self.entrypoint)
         return version, extract_dir
