@@ -315,3 +315,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release upload "${{ github.event.release.tag_name }}" dist/* --clobber
+
+      - name: Register Signed Release with NetWatch API-Gateway
+        if: github.event_name == 'release'
+        env:
+          SENSOR_RELEASE_ADMIN_TOKEN: ${{ secrets.SENSOR_RELEASE_ADMIN_TOKEN }}
+        run: |
+          python3 scripts/register_release.py \
+            --metadata-glob "dist/*.metadata.json" \
+            --repo "${{ github.repository }}" \
+            --tag "${{ github.event.release.tag_name }}" \
+            --channel lts \
+            --rollout-pct 10
