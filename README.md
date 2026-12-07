@@ -70,6 +70,25 @@ docker compose up --force-recreate -d && docker compose logs -tf
 ```
 When you're finished reviewing, you can stop the log output with `[Ctrl-C]`.
 
+## Container Variants (`standard` vs `lts`)
+
+`SSH-AttackPod` ships in two official container variants built from the same multi-stage `Dockerfile`:
+
+| Variant | Image Tags | Compose File | Description |
+| :--- | :--- | :--- | :--- |
+| **`standard`** | `:latest`, `:vX.Y.Z` | `docker-compose.yml` | Immutable Docker image (`read_only: true` compatible, auto-update disabled). Recommended for Kubernetes, ECS, or fleet-managed deployments. |
+| **`lts`** | `:lts`, `:lts-vX.Y.Z` | `docker-compose.lts.yml` | Deploy-and-forget self-updating appliance with an unprivileged PID 1 supervisor (`lts_supervisor.py`), Ed25519 signature verification, atomic A/B updates, and automatic burn-in rollback (no `docker.sock` required). Recommended for community volunteers, Raspberry Pis, and unattended VPS nodes. |
+
+### Deploying the Self-Updating LTS Variant
+
+After configuring `.env` with your `NETWATCH_COLLECTOR_AUTHORIZATION` and `SENSOR_UUID`, start the LTS appliance with:
+
+```bash
+docker compose -f docker-compose.lts.yml up -d
+```
+
+The persistent volume `netwatch_ssh_data` (`/var/lib/netwatch`) stores verified releases (`current`/`previous`), the SQLite WAL attack spool, and `update_state.json`.
+
 ## Testing the SSH-AttackPod
 
 When your SSH-AttackPod is running, all login attempts are being send to the Netwatch project. **This may include any attempt of you to test the system or when you try to login with your normal username and password for your system!**

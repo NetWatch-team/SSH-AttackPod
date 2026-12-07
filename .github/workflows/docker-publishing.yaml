@@ -1,5 +1,5 @@
 ###
-### This workflow builds true multi-platform container images for:
+### This workflow builds true multi-platform container images (standard & lts) for:
 ###     * linux/amd64 (x86_64 servers)
 ###     * linux/arm64 (Raspberry Pi 3/4/5 64-bit)
 ###     * linux/arm/v7 (Raspberry Pi 2/3/4 32-bit)
@@ -7,8 +7,11 @@
 ### It is triggered manually by workflow_dispatch, on release, on tag push,
 ### via reusable workflow_call (from check-openssh-update), or via openssh-updated event.
 ### Multi-arch manifest lists are published to GHCR and Docker Hub:
-###     ghcr.io/{org}/{repo}:latest & {version}
-###     netwatchteam/netwatch_ssh-attackpod:latest & {version}
+###     ghcr.io/{org}/{repo}:latest, {version}, lts, lts-{version}
+###     netwatchteam/netwatch_ssh-attackpod:latest, {version}, lts, lts-{version}
+###
+### On GitHub Releases, per-arch LTS update bundles (.tar.gz + .sha256 + Ed25519 .sig)
+### are packaged and attached to the release.
 ###
 name: Multi arch container image build
 on:
@@ -32,7 +35,7 @@ on:
         default: "9.6"
       override_latest:
         required: true
-        description: Whether the resulting image should overwrite the "latest" tags
+        description: Whether the resulting image should overwrite the "latest" / "lts" tags
         default: "true"
 
   push:
@@ -44,12 +47,12 @@ on:
     types: [released]
 
 permissions:
-  contents: read
+  contents: write
   packages: write
 
 jobs:
   test:
-    name: Integration Tests & Security Scan (amd64)
+    name: Integration Tests & Security Scan (amd64 - Standard & LTS)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
@@ -58,13 +61,25 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build local amd64 image for integration tests & security scan
+      - name: Build local amd64 standard image for integration tests & security scan
         uses: docker/build-push-action@v6
         with:
           context: src
           file: src/Dockerfile
+          target: standard
           platforms: linux/amd64
           tags: netwatch_ssh-attackpod:test
+          load: true
+          push: false
+
+      - name: Build local amd64 lts image for security scan
+        uses: docker/build-push-action@v6
+        with:
+          context: src
+          file: src/Dockerfile
+          target: lts
+          platforms: linux/amd64
+          tags: netwatch_ssh-attackpod:lts-test
           load: true
           push: false
 
@@ -73,24 +88,26 @@ jobs:
           DOCKER_IMAGE_FQN: netwatch_ssh-attackpod:test
         run: |
           python -m pip install --upgrade pip
-          pip install -r tests/requirements.txt
-          pytest tests/
+          pip install -r src/requirements.txt -r tests/requirements.txt
+          PYTHONPATH=src pytest tests/
 
-      - name: Scan Docker image for vulnerabilities (Trivy)
+      - name: Scan Standard & LTS Docker images for vulnerabilities (Trivy)
         run: |
-          docker run --rm \
-            -v /var/run/docker.sock:/var/run/docker.sock \
-            aquasec/trivy:latest image \
-            --format table \
-            --exit-code 1 \
-            --ignore-unfixed \
-            --scanners vuln \
-            --pkg-types os,library \
-            --severity CRITICAL,HIGH \
-            netwatch_ssh-attackpod:test
+          for img in netwatch_ssh-attackpod:test netwatch_ssh-attackpod:lts-test; do
+            docker run --rm \
+              -v /var/run/docker.sock:/var/run/docker.sock \
+              aquasec/trivy:latest image \
+              --format table \
+              --exit-code 1 \
+              --ignore-unfixed \
+              --scanners vuln \
+              --pkg-types os,library \
+              --severity CRITICAL,HIGH \
+              "$img"
+          done
 
   publish:
-    name: Build & Push Multi-Platform Manifests
+    name: Build & Push Multi-Platform Manifests (Standard & LTS)
     needs: test
     runs-on: ubuntu-latest
     steps:
@@ -134,7 +151,7 @@ jobs:
           repo="${{ github.repository }}"
           repo_lower="${repo,,}"
 
-          # Clean and sanitize Docker Hub secret credentials (strip newlines, carriage returns, leading/trailing spaces, and header prefixes)
+          # Clean and sanitize Docker Hub secret credentials
           DH_USER=$(echo -n "$DH_USER_RAW" | tr -d '\r\n' | xargs)
           DH_TOKEN=$(echo -n "$DH_TOKEN_RAW" | tr -d '\r\n' | sed -E 's/^(Bearer|Basic)[[:space:]]+//i' | xargs)
 
@@ -167,14 +184,14 @@ jobs:
           username: ${{ steps.meta.outputs.dh_username }}
           password: ${{ steps.meta.outputs.dh_token }}
 
-      - name: Determine Tags
+      - name: Determine Standard & LTS Tags
         id: final_tags
         run: |
           version="${{ steps.meta.outputs.version }}"
           override_latest="${{ steps.meta.outputs.override_latest }}"
           repo_lower="${{ steps.meta.outputs.repo_lower }}"
 
-          echo "TAGS<<EOF" >> $GITHUB_OUTPUT
+          echo "STANDARD_TAGS<<EOF" >> $GITHUB_OUTPUT
           echo "ghcr.io/${repo_lower}:${version}" >> $GITHUB_OUTPUT
           if [ "$override_latest" = "true" ]; then
               echo "ghcr.io/${repo_lower}:latest" >> $GITHUB_OUTPUT
@@ -189,11 +206,112 @@ jobs:
           fi
           echo "EOF" >> $GITHUB_OUTPUT
 
-      - name: Build and Push Multi-Platform Manifest Index
+          echo "LTS_TAGS<<EOF" >> $GITHUB_OUTPUT
+          echo "ghcr.io/${repo_lower}:lts-${version}" >> $GITHUB_OUTPUT
+          if [ "$override_latest" = "true" ]; then
+              echo "ghcr.io/${repo_lower}:lts" >> $GITHUB_OUTPUT
+          fi
+          if [ "${{ steps.dh_login.outcome }}" = "success" ]; then
+              echo "netwatchteam/netwatch_ssh-attackpod:lts-${version}" >> $GITHUB_OUTPUT
+              if [ "$override_latest" = "true" ]; then
+                  echo "netwatchteam/netwatch_ssh-attackpod:lts" >> $GITHUB_OUTPUT
+              fi
+          fi
+          echo "EOF" >> $GITHUB_OUTPUT
+
+      - name: Build and Push Multi-Platform Standard Manifest Index
         uses: docker/build-push-action@v6
         with:
           context: src
           file: src/Dockerfile
+          target: standard
           platforms: linux/amd64,linux/arm64,linux/arm/v7
           push: true
-          tags: ${{ steps.final_tags.outputs.TAGS }}
+          tags: ${{ steps.final_tags.outputs.STANDARD_TAGS }}
+
+      - name: Build and Push Multi-Platform LTS Manifest Index
+        uses: docker/build-push-action@v6
+        with:
+          context: src
+          file: src/Dockerfile
+          target: lts
+          build-args: |
+            SENSOR_VERSION=${{ steps.meta.outputs.version }}
+          platforms: linux/amd64,linux/arm64,linux/arm/v7
+          push: true
+          tags: ${{ steps.final_tags.outputs.LTS_TAGS }}
+
+  publish-bundles:
+    name: Package & Sign Per-Arch LTS Release Bundles (${{ matrix.arch }})
+    needs: test
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+          - arch: arm64
+            platform: linux/arm64
+          - arch: armv7
+            platform: linux/arm/v7
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build LTS Stage for ${{ matrix.platform }} to Extract Patched sshd
+        uses: docker/build-push-action@v6
+        with:
+          context: src
+          file: src/Dockerfile
+          target: lts
+          platforms: ${{ matrix.platform }}
+          tags: netwatch_ssh-bundle:${{ matrix.arch }}
+          load: true
+          push: false
+
+      - name: Package & Sign Release Bundle
+        env:
+          NETWATCH_RELEASE_SIGNING_KEY: ${{ secrets.NETWATCH_RELEASE_SIGNING_KEY }}
+        run: |
+          version="${{ github.event.release.tag_name || inputs.image_tag_version || github.ref_name }}"
+          version=$(echo "$version" | sed -E 's/^[0-9]+://; s/[^a-zA-Z0-9_.-]/_/g')
+          if [ -z "$version" ]; then
+            version="2.0.0"
+          fi
+
+          cid=$(docker create "netwatch_ssh-bundle:${{ matrix.arch }}")
+          docker cp "${cid}:/usr/sbin/sshd" /tmp/sshd
+          docker rm -f "$cid"
+
+          python3 -m pip install --upgrade pip
+          python3 -m pip install cryptography
+          python3 scripts/build_release_bundle.py \
+            --version "$version" \
+            --sensor-type ssh \
+            --arch "${{ matrix.arch }}" \
+            --abi ubuntu-24.04 \
+            --src-dir src \
+            --sshd-binary /tmp/sshd \
+            --output-dir dist
+
+      - name: Upload Bundle Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lts-bundle-${{ matrix.arch }}
+          path: dist/*
+          retention-days: 30
+
+      - name: Attach Bundles to GitHub Release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" dist/* --clobber

@@ -62,21 +62,31 @@ jobs:
           PYTHONPATH=${{ env.SRC_DIR }} .ci-venv/bin/pytest ${{ env.TESTS_DIR }} --ignore=tests/test_image.py -v
 
   build-scan-and-push:
-    name: "Gate 4: Container Build, Trivy Scan & Push to Registry"
+    name: "Gate 4: Container Build (Standard & LTS), Trivy Scan & Push"
     needs: [quality-gate, security-gate, test-gate]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: [self-hosted, netwatch-core]
     steps:
       - uses: actions/checkout@v4
-      - name: Build Immutable Container Image
+      - name: Build Standard Immutable Container Image
         run: |
           docker build \
+            --target standard \
             -t ${{ env.REGISTRY_IMAGE }}:${{ github.sha }} \
             -t ${{ env.REGISTRY_IMAGE }}:prod \
             -t ${{ env.REGISTRY_IMAGE }}:latest \
             -f ${{ env.DOCKERFILE_PATH }} \
             ${{ env.BUILD_CONTEXT }}
-      - name: Container OS & Package Vulnerability Scan (Trivy)
+      - name: Build LTS Self-Updating Container Image
+        run: |
+          docker build \
+            --target lts \
+            -t ${{ env.REGISTRY_IMAGE }}:lts-${{ github.sha }} \
+            -t ${{ env.REGISTRY_IMAGE }}:lts-prod \
+            -t ${{ env.REGISTRY_IMAGE }}:lts \
+            -f ${{ env.DOCKERFILE_PATH }} \
+            ${{ env.BUILD_CONTEXT }}
+      - name: Container OS & Package Vulnerability Scan (Trivy - Standard & LTS)
         run: |
           trivy image \
             --exit-code 1 \
@@ -85,19 +95,35 @@ jobs:
             --no-progress \
             ${{ env.REGISTRY_IMAGE }}:${{ github.sha }}
           trivy image \
+            --exit-code 1 \
+            --ignore-unfixed \
+            --severity CRITICAL,HIGH \
+            --no-progress \
+            ${{ env.REGISTRY_IMAGE }}:lts-${{ github.sha }}
+          trivy image \
             --format cyclonedx \
-            --output sbom.cdx.json \
+            --output sbom-standard.cdx.json \
             --no-progress \
             ${{ env.REGISTRY_IMAGE }}:${{ github.sha }}
+          trivy image \
+            --format cyclonedx \
+            --output sbom-lts.cdx.json \
+            --no-progress \
+            ${{ env.REGISTRY_IMAGE }}:lts-${{ github.sha }}
 
-      - name: Upload CycloneDX SBOM Artifact
+      - name: Upload CycloneDX SBOM Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: cyclonedx-sbom-${{ github.sha }}
-          path: sbom.cdx.json
+          path: |
+            sbom-standard.cdx.json
+            sbom-lts.cdx.json
           retention-days: 30
-      - name: Push Verified Image to Private Registry (docker.netwatch.team)
+      - name: Push Verified Standard & LTS Images to Private Registry (docker.netwatch.team)
         run: |
           docker push ${{ env.REGISTRY_IMAGE }}:${{ github.sha }}
           docker push ${{ env.REGISTRY_IMAGE }}:prod
           docker push ${{ env.REGISTRY_IMAGE }}:latest
+          docker push ${{ env.REGISTRY_IMAGE }}:lts-${{ github.sha }}
+          docker push ${{ env.REGISTRY_IMAGE }}:lts-prod
+          docker push ${{ env.REGISTRY_IMAGE }}:lts

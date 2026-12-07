@@ -1,0 +1,38 @@
+services:
+  NetWatchSSHAttackPodLTS:
+    build:
+      context: ./src
+      target: lts
+    image: ghcr.io/netwatch-team/ssh-attackpod:lts
+    container_name: netwatch_ssh-attackpod-lts
+    environment:
+      SENSOR_UUID: "${SENSOR_UUID:-<SENSOR_UUID>}"
+      SENSOR_TLP: "${SENSOR_TLP:-CLEAR}"
+      SENSOR_CHANNEL: "lts"
+      NETWATCH_COLLECTOR_AUTHORIZATION: ${NETWATCH_COLLECTOR_AUTHORIZATION}
+      NETWATCH_COLLECTOR_URLS: "${NETWATCH_COLLECTOR_URLS:-https://api.netwatch.team,https://api.netwatch.de}"
+      NETWATCH_TEST_MODE: ${NETWATCH_TEST_MODE:-false}
+    volumes:
+      - netwatch_ssh_data:/var/lib/netwatch
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    restart: unless-stopped
+    ports:
+      - "${NETWATCH_PORT:-22}:2222"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.75"
+          memory: 750M
+        reservations:
+          cpus: "0.25"
+          memory: 200M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10M"
+        max-file: "2"
+
+volumes:
+  netwatch_ssh_data:
