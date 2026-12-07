@@ -67,11 +67,10 @@ RUN groupadd -r appuser && useradd -r -g appuser -m -d /home/appuser -s /bin/bas
 
 # Move sshd to Port 2222, prepare runtime directories, and ensure no default host keys remain baked in
 RUN sed -i.orig -e 's/^#\(Port 22\)/\122/' /etc/ssh/sshd_config && \
-    mkdir -p /etc/ssh /etc/ssh/host_keys /run/sshd /var/lib/netwatch_gateway /var/log && \
+    mkdir -p /etc/ssh /etc/ssh/host_keys /run/sshd /var/lib/netwatch /var/lib/netwatch_gateway /var/log && \
     chmod 0755 /run/sshd && \
-    touch /var/log/ssh.log && \
     rm -f /etc/ssh/ssh_host_* && \
-    chown -R appuser:appuser /etc/ssh /var/log/ssh.log /var/lib/netwatch_gateway /opt/venv
+    chown -R appuser:appuser /etc/ssh /var/lib/netwatch /var/lib/netwatch_gateway /opt/venv
 
 # Set working directory
 WORKDIR /home/appuser/code
@@ -85,7 +84,7 @@ ENV PATH="/opt/venv/bin:$PATH"
 ENV SSH_LISTEN_PORT=2222
 
 # Copy application code
-COPY --chown=appuser:appuser monitor.py gateway.py admission_engine.py /home/appuser/code/
+COPY --chown=appuser:appuser monitor.py sensor_core.py gateway.py admission_engine.py /home/appuser/code/
 
 # Expose SSH port
 EXPOSE 2222
