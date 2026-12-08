@@ -649,3 +649,43 @@ def test_preflight_rejects_corrupt_bundled_pubkey(tmp_path: Path) -> None:
 
     with pytest.raises(UpdateVerificationError, match="No PEM public key blocks"):
         preflight_validate(release_dir, "monitor.py")
+
+
+def test_reap_zombies_reaps_orphans_and_preserves_child_exit_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sup = LTSSupervisor(data_dir=tmp_path / "data", builtin_dir=tmp_path / "builtin")
+
+    class _FakeChild:
+        pid = 4242
+        returncode: int | None = None
+
+        def poll(self) -> int | None:
+            return self.returncode
+
+    fake_child = _FakeChild()
+    sup._child = fake_child  # type: ignore[assignment]
+
+    # Simulate two orphaned [sshd] zombies plus the primary child exiting with code 7.
+    wait_results = iter([(9001, 0), (4242, 7 << 8), (9002, 0), (0, 0)])
+
+    def _fake_waitpid(pid: int, options: int) -> tuple[int, int]:
+        assert pid == -1
+        assert options == os.WNOHANG
+        return next(wait_results)
+
+    monkeypatch.setattr(os, "waitpid", _fake_waitpid)
+
+    reaped = sup.reap_zombies()
+    assert reaped == 2
+    assert fake_child.returncode == 7
+
+
+def test_reap_zombies_handles_no_children(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sup = LTSSupervisor(data_dir=tmp_path / "data", builtin_dir=tmp_path / "builtin")
+
+    def _raise_echild(_pid: int, _options: int) -> tuple[int, int]:
+        raise ChildProcessError("No child processes")
+
+    monkeypatch.setattr(os, "waitpid", _raise_echild)
+    assert sup.reap_zombies() == 0

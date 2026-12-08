@@ -542,6 +542,38 @@ class LTSSupervisor:
         self._child_started_at = time.monotonic()
         return proc
 
+    def reap_zombies(self) -> int:
+        """Reap orphaned zombie child processes when running as container PID 1.
+
+        Returns the number of non-primary orphaned children reaped. If the
+        supervised sensor child itself is reaped here, its exit status is
+        recorded on ``self._child`` so ``poll()`` continues to report it.
+        """
+        if not hasattr(os, "waitpid") or not hasattr(os, "WNOHANG"):
+            return 0
+
+        reaped = 0
+        child = self._child
+        if child is not None and child.returncode is None:
+            child.poll()
+
+        while True:
+            try:
+                pid, status = os.waitpid(-1, os.WNOHANG)
+            except (ChildProcessError, OSError):
+                break
+            if pid <= 0:
+                break
+            if child is not None and pid == child.pid:
+                if child.returncode is None:
+                    child.returncode = os.waitstatus_to_exitcode(status)
+                continue
+            reaped += 1
+
+        if reaped:
+            logger.debug("Reaped %d orphaned zombie child process(es)", reaped)
+        return reaped
+
     def stop_child(self) -> None:
         """Stop running child gracefully with SIGTERM, falling back to SIGKILL after stop_timeout."""
         proc = self._child
@@ -564,6 +596,7 @@ class LTSSupervisor:
             except OSError:
                 pass
         self._child = None
+        self.reap_zombies()
 
     def _clean_staging(self) -> None:
         if self.staging_dir.exists():
@@ -637,6 +670,7 @@ class LTSSupervisor:
         ports_healthy = not self.health_ports
 
         while not self.shutdown_event.is_set():
+            self.reap_zombies()
             rc = proc.poll()
             if rc is not None:
                 return False, f"Child process exited prematurely during burn-in with code {rc}"
@@ -808,6 +842,7 @@ class LTSSupervisor:
 
         try:
             while not self.shutdown_event.is_set():
+                self.reap_zombies()
                 if self._child is not None:
                     rc = self._child.poll()
                     if rc is not None:
