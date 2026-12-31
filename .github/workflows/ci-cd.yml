@@ -3,8 +3,6 @@ name: NetWatch CI/CD Pipeline (SSH-AttackPod)
 on:
   push:
     branches: [main]
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
