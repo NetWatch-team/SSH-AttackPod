@@ -16,7 +16,6 @@ services:
       - netwatch_ssh_data:/var/lib/netwatch
     security_opt:
       - no-new-privileges:true
-    pids_limit: 128
     restart: unless-stopped
     ports:
       - "${NETWATCH_PORT:-22}:2222"
@@ -25,6 +24,7 @@ services:
         limits:
           cpus: "0.75"
           memory: 750M
+          pids: 128
         reservations:
           cpus: "0.25"
           memory: 200M
